@@ -1,0 +1,168 @@
+package app.cardash.home;
+
+import static org.junit.Assert.*;
+import java.util.Arrays;
+import org.junit.Test;
+
+public class LogicTest {
+    static double[] h(double v) { double[] a = new double[24]; Arrays.fill(a, v); return a; }
+    static final double[] DRY = {0, 0, 0, 0, 0};
+    static final int[] CALM = {0, 0, 0, 0, 0};
+    static Logic.Sky sky(double t, int c, double vis, double gust, double[] r, int[] k) { return Logic.sky(t, c, vis, gust, true, r, k); }
+
+        @Test public void aqiMatchesIndianBands() {
+        assertEquals(50, Logic.aqi(h(30), h(20)));
+        assertEquals(100, Logic.aqi(h(60), h(20)));
+        assertEquals(300, Logic.aqi(h(120), h(20)));
+        assertEquals(200, Logic.aqi(h(10), h(250)));
+        assertEquals(412, Logic.aqi(h(266), h(289)), 1);   // Delhi, 24 December 2026
+        assertEquals(500, Logic.aqi(h(900), h(900)));
+        assertEquals("severe", Logic.AQI_WORD[Logic.band(412, Logic.AQI_TOP)]);
+        assertEquals("satisfactory", Logic.AQI_WORD[Logic.band(100, Logic.AQI_TOP)]);
+        assertEquals("moderate", Logic.AQI_WORD[Logic.band(101, Logic.AQI_TOP)]);
+    }
+    @Test public void aqiNeedsEnoughHours() {
+        double[] few = h(Double.NaN); for (int i = 0; i < 15; i++) few[i] = 100;
+        assertEquals(0, Logic.aqi(few, h(Double.NaN)));
+        few[15] = 100; assertTrue(Logic.aqi(few, h(Double.NaN)) > 0);
+        assertEquals(50, Logic.aqi(h(Double.NaN), h(50)));
+    }
+    @Test public void calmWeatherHasNoAlert() {
+        Logic.Sky s = sky(24, 0, 5000, 16, DRY, CALM);
+        assertNull(s.alert); assertEquals("Clear", s.text); assertEquals("sun", s.icon);
+        assertEquals("moon", Logic.sky(12, 0, 5000, 5, false, DRY, CALM).icon);
+        assertNull(sky(41.9, 0, 5000, 49, DRY, CALM).alert);
+        assertNull(sky(20, 45, 900, 5, DRY, CALM).alert);
+        assertNull("unknown visibility is not fog", sky(20, 0, Double.NaN, 5, DRY, CALM).alert);
+        assertNull("light rain already falling is no news", sky(20, 61, 5000, 5, new double[] {0.5, 0.5, 0.5, 0, 0}, CALM).alert);
+    }
+    @Test public void alerts() {
+        Logic.Sky f = sky(9, 45, 150, 5, DRY, CALM);
+        assertEquals("Dense fog", f.alert); assertEquals("See 150 m, 9°", f.text);
+        assertEquals("Fog", sky(9, 45, 200, 5, DRY, CALM).alert);
+        assertEquals("Fog", sky(9, 45, 499, 5, DRY, CALM).alert);
+        Logic.Sky r = sky(24, 3, 5000, 5, new double[] {0, 0, 0, 0.4, 1}, CALM);
+        assertEquals("Rain soon", r.alert); assertEquals("In 30 min, 24°", r.text);
+        assertEquals("Heavy rain", sky(24, 65, 5000, 5, new double[] {3, 3, 3, 3, 3}, CALM).alert);
+        assertEquals("Storm soon", sky(27, 3, 5000, 5, new double[] {0, 0, 1, 1, 1}, new int[] {3, 3, 95, 95, 95}).alert);
+        assertEquals("Storm now", sky(27, 96, 5000, 90, DRY, CALM).alert);
+        assertEquals("Strong wind", sky(45, 0, 5000, 50, DRY, CALM).alert);
+        assertEquals("Very hot", sky(42, 0, 5000, 10, DRY, CALM).alert);
+        assertEquals("fog comes first", "Dense fog", sky(9, 95, 100, 90, new double[] {5, 5, 5, 5, 5}, CALM).alert);
+    }
+    static long ist(int y, int mo, int d, int h, int mi) { return java.time.ZonedDateTime.of(y, mo, d, h, mi, 0, 0, java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli(); }
+    @Test public void sunriseAndSunsetInDelhi() { // 24 Dec: about 7:11 and 17:30. 21 June: about 5:24 and 19:22.
+        assertFalse(Logic.isDay(ist(2026, 12, 24, 7, 3), 28.6, 77.2)); assertTrue(Logic.isDay(ist(2026, 12, 24, 7, 19), 28.6, 77.2));
+        assertTrue(Logic.isDay(ist(2026, 12, 24, 17, 22), 28.6, 77.2)); assertFalse(Logic.isDay(ist(2026, 12, 24, 17, 38), 28.6, 77.2));
+        assertFalse(Logic.isDay(ist(2026, 6, 21, 5, 16), 28.6, 77.2)); assertTrue(Logic.isDay(ist(2026, 6, 21, 5, 32), 28.6, 77.2));
+        assertTrue(Logic.isDay(ist(2026, 6, 21, 19, 14), 28.6, 77.2)); assertFalse(Logic.isDay(ist(2026, 6, 21, 19, 30), 28.6, 77.2));
+    }
+    @Test public void kilometresSinceARefuel() {
+        Logic.DriveLog l = new Logic.DriveLog();
+        assertEquals(0, l.since(0), 0);
+        for (int i = 1; i <= 1000; i++) l.add(i * 1000L, 0.05);           // 50 km
+        assertEquals(50, l.since(0), 1e-6);
+        assertEquals(25, l.since(500_000), 2.1);
+        assertEquals(0, l.since(2_000_000), 2.1);
+        Logic.DriveLog back = Logic.DriveLog.parse(l.save());
+        assertEquals(l.total, back.total, 0.001); assertEquals(l.since(500_000), back.since(500_000), 0.002);
+        back.forgetBefore(500_000);
+        assertTrue(back.size() < l.size()); assertEquals(l.since(500_000), back.since(500_000), 0.002);
+    }
+    @Test public void driveLogSurvivesBadData() {
+        assertEquals(0, Logic.DriveLog.parse("").total, 0);
+        assertEquals(12.5, Logic.DriveLog.parse("12.5;1000:x").total, 0);
+        Logic.DriveLog l = new Logic.DriveLog(); l.add(5_000_000, 3); l.add(1_000, 3);   // clock jumped back
+        assertEquals(6, l.total, 0); assertEquals(6, l.since(0), 0);
+    }
+    @Test public void tripStartsStopsAndSurvivesAJam() {
+        Logic.Trip t = new Logic.Trip(); long n = 0;
+        assertFalse("one odd reading is not driving", t.update(n += 1000, 30, 0)); assertFalse(t.update(n += 1000, 0, 0));
+        t.update(n += 1000, 20, 0.005); assertTrue(t.update(n += 1000, 20, 0.005)); assertEquals(Logic.Trip.DRIVE, t.mode);
+        for (int i = 0; i < 600; i++) t.update(n += 1000, 36, 0.01);
+        assertEquals(6, t.km, 0.02); assertEquals(10, t.minutes());
+        for (int i = 0; i < 59; i++) t.update(n += 1000, 0, 0);
+        assertEquals("a short stop is still driving", Logic.Trip.DRIVE, t.mode);
+        t.update(n += 1000, 0, 0); t.update(n += 1000, 0, 0); assertEquals(Logic.Trip.PARKED, t.mode); assertEquals(10, t.minutes());
+        for (int i = 0; i < 300; i++) t.update(n += 1000, 0, 0);
+        t.update(n += 1000, 20, 0); t.update(n += 1000, 20, 0); assertEquals("five minutes in a jam: same trip", 6, t.km, 0.02);
+        for (int i = 0; i < 700; i++) t.update(n += 1000, 0, 0);
+        t.update(n += 1000, 20, 0); t.update(n += 1000, 20, 0); assertEquals("after a long stop: new trip", 0, t.km, 0.001);
+        for (int i = 0; i < 100; i++) t.update(n += 1000, -1, 0);
+        assertEquals("no signal in an underpass", Logic.Trip.DRIVE, t.mode);
+    }
+    @Test public void distanceIgnoresDriftAndJumps() {
+        assertEquals(0.01, Logic.kmBetween(1, 9, true, 10, 5), 1e-9);
+        assertEquals(0, Logic.kmBetween(1, 3, true, 0.5, 5), 0);
+        assertEquals(0.6, Logic.kmBetween(60, 600, true, 10, 10), 1e-9);
+        assertEquals("a jump", 0, Logic.kmBetween(10, 5000, false, 0, 10), 0);
+        assertEquals(0, Logic.kmBetween(-1, 100, true, 10, 5), 0);
+    }
+    @Test public void usAirQuality() {
+        assertEquals("good", Logic.US_WORD[Logic.band(50, Logic.US_TOP)]); assertEquals("moderate", Logic.US_WORD[Logic.band(51, Logic.US_TOP)]);
+        assertEquals("unhealthy", Logic.US_WORD[Logic.band(151, Logic.US_TOP)]); assertEquals("hazardous", Logic.US_WORD[Logic.band(900, Logic.US_TOP)]);
+        assertEquals(Logic.US_TOP.length, Logic.US_WORD.length);
+    }
+    @Test public void winterAlerts() {
+        assertEquals("Snow", sky(-2, 73, 5000, 5, DRY, CALM).alert); assertEquals("snow", Logic.icon(73, true));
+        assertEquals("Icy rain", sky(0, 66, 5000, 5, DRY, CALM).alert);
+        assertEquals("Icy roads", sky(1, 61, 5000, 5, new double[] {0.5, 0, 0, 0, 0}, CALM).alert);
+        assertEquals("Snow soon", sky(-1, 3, 5000, 5, new double[] {0, 0, 1, 1, 1}, CALM).alert);
+    }
+
+    @org.junit.Test public void speedWithoutTheDisplaySayingIt() {
+        org.junit.Assert.assertEquals(12, Logic.speed(true, 12, 1, 500, 5), 0);
+        org.junit.Assert.assertEquals(20, Logic.speed(false, 0, 2, 40, 5), 0);
+        org.junit.Assert.assertEquals(0, Logic.speed(false, 0, 1, 2, 5), 0); // Drift.
+        org.junit.Assert.assertEquals(0, Logic.speed(false, 0, 1, 900, 5), 0); // A jump.
+        org.junit.Assert.assertEquals(0, Logic.speed(false, 0, 60, 900, 5), 0);
+    }
+
+    private static String copy(byte[] in, int size, String sum) {
+        java.util.List<Integer> done = new java.util.ArrayList<>();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try { Logic.copyExactly(new java.io.ByteArrayInputStream(in), out, size, sum, done::add); } catch (java.io.IOException e) { return "refused"; }
+        assertArrayEquals(in, out.toByteArray());
+        assertEquals("ends at 100%", 100, (int) done.get(done.size() - 1));
+        return "copied";
+    }
+    @Test public void onlyTheExactFileIsInstalled() throws Exception {
+        byte[] file = new byte[200_000];
+        for (int i = 0; i < file.length; i++) file[i] = (byte) (i * 31);
+        StringBuilder sum = new StringBuilder();
+        for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(file)) sum.append(String.format("%02x", b));
+        assertEquals("copied", copy(file, file.length, sum.toString()));
+        assertEquals("cut short", "refused", copy(java.util.Arrays.copyOf(file, 199_999), file.length, sum.toString()));
+        assertEquals("too long", "refused", copy(java.util.Arrays.copyOf(file, 200_001), file.length, sum.toString()));
+        file[100_000]++;
+        assertEquals("one byte changed", "refused", copy(file, file.length, sum.toString()));
+        assertEquals("no sum given", "copied", copy(file, file.length, null));
+        assertEquals("no sum given, cut short", "refused", copy(java.util.Arrays.copyOf(file, 199_999), file.length, null));
+        // A sum that starts with zeros must keep them: SHA-256 of "39" begins with 0b.
+        assertEquals("copied", copy("39".getBytes(), 2, "0b918943df0962bc7a1824c0555a389347b4febdc7cf9d1254406d80ce44e3f9"));
+    }
+
+    @Test public void findsTheNewestRelease() throws Exception {
+        assertEquals("1.0.1", Logic.release("/mrtanmaypandey/car-home/releases/tag/v1.0.1"));
+        for (String no : new String[] {"/mrtanmaypandey/car-home/releases", "/mrtanmaypandey/car-home/releases/tag/v1.2-beta", "/mrtanmaypandey/car-home/releases/tag/v", "/login", ""}) {
+            try { Logic.release(no); fail(no); } catch (java.io.IOException expected) { }
+        }
+        assertTrue(Logic.newer("1.1.0", "1.0.1"));
+        assertTrue("numbers, not letters", Logic.newer("1.10.0", "1.9.9"));
+        assertTrue(Logic.newer("1.1.1", "1.1"));
+        assertFalse("the same", Logic.newer("1.1", "1.1.0"));
+        assertFalse("older", Logic.newer("1.0.1", "1.1.0"));
+        assertFalse("older", Logic.newer("1.9", "2.0"));
+    }
+    @Test public void welcomeVoice() {
+        long now = 1_800_000_000_000L;
+        assertTrue(Logic.welcome(now, 0)); assertFalse(Logic.welcome(now, now - 9 * 60000)); assertTrue(Logic.welcome(now, now - 10 * 60000)); assertTrue(Logic.welcome(1_640_000_000_000L, now));
+    }
+
+    @Test public void aNewStartIsNotAnAppRestart() {
+        assertTrue(Logic.started(20_000, 3_600_000));
+        assertFalse("only the app restarted", Logic.started(90_000, 60_000));
+        assertFalse("long running", Logic.started(200_000, 3_600_000));
+        assertFalse("just installed", Logic.started(90_000, 0));
+    }
+}

@@ -1,0 +1,11 @@
+/car-home/
+/out/
+build/
+.gradle/
+.idea/
+local.properties
+*.keystore
+*.apk
+/tools/
+*.jks
+signing.properties
